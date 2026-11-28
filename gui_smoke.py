@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""GUI 冒烟测试（CI / 本机）：创建主窗口 → 等待版本清单加载 → 关闭窗口。
+"""GUI 冒烟测试（CI / 本机）：创建主窗口 → 等待版本清单与 PCL 目录扫描 → 关闭窗口。
+
 用于在打包前捕获控件构建或界面更新链路中的运行时错误。
 """
 
@@ -27,7 +28,7 @@ def _force_utf8():
 
 _force_utf8()
 
-TIMEOUT = 20  # 版本清单加载超时（秒）
+TIMEOUT = 60  # 版本清单 + 目录扫描超时（秒）
 
 
 def main():
@@ -40,30 +41,28 @@ def main():
     root = tk.Tk()
     app = AmdApp(root)
     deadline = time.time() + TIMEOUT
-    loaded = []  # 必须在窗口销毁前抓取控件数据，destroy 后控件句柄即失效
-    latest = ""
+    state = {"versions": 0, "dir": ""}
 
     def poll():
-        nonlocal latest
         try:
-            vals = app.version_cb["values"]
+            values = app.version_cb["values"]
+            mc_dir = app.dir_var.get()
         except tk.TclError:
-            vals = None
-        if vals:
-            loaded.append(vals)
-            latest = app.version_var.get()
-            root.destroy()
-        elif time.time() > deadline:
+            values, mc_dir = None, ""
+        if values:
+            state["versions"] = len(values)
+            state["dir"] = mc_dir
+        if (state["versions"] and state["dir"]) or time.time() > deadline:
             root.destroy()
         else:
-            root.after(100, poll)
+            root.after(200, poll)
 
     poll()
     root.mainloop()
 
-    count = len(loaded[0]) if loaded else 0
-    assert count > 0, f"{TIMEOUT}s 内未加载到版本列表"
-    print(f"GUI 冒烟通过：{APP_TITLE} · 加载 {count} 个版本 · 默认 {latest}")
+    assert state["versions"] > 0, f"{TIMEOUT}s 内未加载到版本列表"
+    assert state["dir"], "未选中任何 PCL 数据目录"
+    print(f"GUI 冒烟通过：{APP_TITLE} · {state['versions']} 个版本 · 目录 {state['dir']}")
     return 0
 
 

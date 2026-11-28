@@ -7,3 +7,6 @@ build/
 venv/
 # 图标由 tools/make_icon.py 生成，不入库
 assets/icon.ico
+assets/icon.png
+# 启动冒烟测试产生的日志
+launch_test_*.log

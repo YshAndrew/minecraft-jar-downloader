@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
   release:
     types: [published]
@@ -11,11 +13,40 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUTF8: "1"  # Windows runner 控制台 cp1252 会炸中文 print，强制 UTF-8
+
 jobs:
-  build:
+  # 1) 兼容性与离线自检：不联网、不装第三方包，验证 Python 3.8+ 都能跑
+  check:
     runs-on: windows-latest
-    env:
-      PYTHONUTF8: "1"  # Windows runner 控制台 cp1252 会炸中文 print，强制 UTF-8
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.8", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: 语法检查
+        run: python -m py_compile main.py gui.py manifest.py downloader.py install.py pcl.py launch_test.py selftest.py gui_smoke.py tools/make_icon.py
+
+      - name: 离线自检（规则 / Maven 路径 / 镜像映射 / 安装计划结构 / 跳过判断）
+        run: python selftest.py
+
+  # 2) 联网检查 + GUI 冒烟 + 打包 exe
+  build:
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -26,27 +57,37 @@ jobs:
       - name: 安装打包工具
         run: pip install pyinstaller
 
-      - name: 语法检查
-        run: python -m py_compile main.py gui.py manifest.py downloader.py selftest.py gui_smoke.py tools/make_icon.py
-
       - name: 生成程序图标（纯标准库，免二进制入库）
         run: python tools/make_icon.py
 
-      - name: GUI 冒烟测试（真实拉取清单 + 界面更新链路）
-        run: python gui_smoke.py
+      - name: 联网计划检查（真实拉取 1.20.1 元数据，不下大文件）
+        run: python selftest.py --online
 
-      - name: 自检（真实下载最新版服务端 jar + sha1 校验）
-        run: python selftest.py
+      - name: GUI 冒烟测试（真实扫描 PCL 目录 + 拉取版本清单）
+        run: python gui_smoke.py
 
       - name: 打包单文件 exe
         run: pyinstaller --onefile --windowed --name AndrewMinecraftDownloader --icon assets/icon.ico --add-data "assets/icon.png;assets" main.py
+
+      - name: 打包产物冒烟（启动 20 秒后仍在运行即通过）
+        shell: pwsh
+        run: |
+          $null = Start-Process -FilePath "dist\AndrewMinecraftDownloader.exe" -PassThru
+          Start-Sleep -Seconds 20
+          $alive = @(Get-Process -Name AndrewMinecraftDownloader -ErrorAction SilentlyContinue)
+          Get-Process -Name AndrewMinecraftDownloader -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          if ($alive.Count -lt 1) { throw "exe 启动后立刻退出：打包产物不可用（可能是 tkinter / 资源未打进包）" }
+          $win = $alive | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+          "exe 冒烟通过：进程数 $($alive.Count)，窗口标题 '$($win.MainWindowTitle)'"
 
       - name: 上传 exe 产物
         uses: actions/upload-artifact@v4
         with:
           name: AndrewMinecraftDownloader-exe
           path: dist/AndrewMinecraftDownloader.exe
+          if-no-files-found: error
 
+  # 3) 推 v* 标签 / 发布 Release 时，把 exe 挂到 Release 上
   release:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'release'
